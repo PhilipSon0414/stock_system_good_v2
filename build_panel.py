@@ -19,6 +19,7 @@ pykrx의 전종목-일자별 API는 KRX 로그인 요구로 차단돼 사용하�
   - 수급(외인/기관) 미포함: KRX 로그인 필요. v2에서 추가 예정
   - 시총은 '현재 주식수 × 과거 수정주가' 근사 (감자/증자 반영 안 됨)
 """
+import os
 import sys
 import time
 import pickle
@@ -51,13 +52,72 @@ def _clean_universe(listing: pd.DataFrame) -> pd.DataFrame:
     return df.reset_index(drop=True)
 
 
+def _listing_from_fdr_cache(max_back: int = 7):
+    """FDR 공개 캐시(GitHub)에서 가장 최근 상장목록을 직접 읽는다.
+
+    fdr.StockListing('KRX')는 data.krx.co.kr에서 기준일을 조회한 뒤 같은 캐시를
+    읽는데, (1) 당일 파일이 장 마감 직후엔 아직 없어 404가 나고 (2) KRX가
+    자동 조회 IP를 차단하면 통째로 실패한다. 유니버스 구성에는 전일 목록이면
+    충분하므로 KRX를 거치지 않고 최근 날짜부터 거슬러 올라가며 찾는다.
+    """
+    from datetime import datetime, timedelta, timezone
+    base = ('https://raw.githubusercontent.com/FinanceData/fdr_krx_data_cache/'
+            'refs/heads/master/data/listing/krx/')
+    today = datetime.now(timezone(timedelta(hours=9))).date()
+    for k in range(max_back + 1):
+        d = today - timedelta(days=k)
+        try:
+            df = pd.read_csv(f'{base}{d}.csv', index_col=0,
+                             dtype={'Code': str, 'Dept': str,
+                                    'ChangeCode': str, 'MarketId': str})
+        except Exception:
+            continue
+        print(f'  상장목록: FDR 캐시 {d} 사용 ({len(df)}건)')
+        return df.reset_index(drop=True)
+    return None
+
+
+def _topup_index(df: pd.DataFrame, name: str) -> pd.DataFrame:
+    """지수 일봉에 빠진 최근 거래일을 네이버 차트로 보충한다.
+
+    FDR 지수 소스는 장 마감 직후엔 당일 값이 아직 없어, 그대로 두면 기준일의
+    kospi/kosdaq_ret1·ret5 피처가 NaN으로 스코어링된다. 실패하면 원본 그대로.
+    """
+    try:
+        import re
+        import requests
+        url = ('https://fchart.stock.naver.com/sise.nhn?symbol='
+               f'{name.upper()}&timeframe=day&count=10&requestType=0')
+        txt = requests.get(url, timeout=10).text
+        add = []
+        for d, o, h, l, c, v in re.findall(
+                r'item data="(\d{8})\|([\d.]+)\|([\d.]+)\|([\d.]+)\|([\d.]+)\|(\d+)"', txt):
+            ts = pd.Timestamp(d)
+            if ts > df.index[-1]:
+                add.append((ts, float(o), float(h), float(l), float(c)))
+        if add:
+            ext = pd.DataFrame([a[1:] for a in add],
+                               index=pd.DatetimeIndex([a[0] for a in add]),
+                               columns=['Open', 'High', 'Low', 'Close'])
+            ext.index.name = df.index.name
+            df = pd.concat([df, ext])
+            print(f'  지수 {name}: 네이버로 {len(add)}일 보충 → {df.index[-1].date()}')
+    except Exception as e:
+        print(f'  지수 {name} 보충 실패 (스킵): {e}')
+    return df
+
+
 def fetch_listing() -> pd.DataFrame:
     import FinanceDataReader as fdr
-    listing = fdr.StockListing('KRX')
+    listing = _listing_from_fdr_cache()
+    if listing is None:
+        listing = fdr.StockListing('KRX')
     listing.to_pickle(LISTING_FILE)
 
     # 섹터 매핑 (실패해도 무방 — 테마 전염 피처는 시장 전체 기준으로 대체)
     try:
+        if os.environ.get('SKIP_KRX_DESC') == '1':
+            raise RuntimeError('SKIP_KRX_DESC=1')
         desc = fdr.StockListing('KRX-DESC')
         desc.to_pickle(CACHE_DIR / 'krx_desc.pkl')
         print(f'  섹터 매핑 확보: {len(desc)}건')
@@ -146,7 +206,7 @@ def fetch_prices(uni: pd.DataFrame, refresh: bool = False,
     idx = {}
     for name, sym in [('kospi', 'KS11'), ('kosdaq', 'KQ11')]:
         try:
-            idx[name] = fdr.DataReader(sym, HISTORY_START)
+            idx[name] = _topup_index(fdr.DataReader(sym, HISTORY_START), name)
         except Exception as e:
             print(f'  지수 {sym} 실패: {e}')
     with open(INDEX_FILE, 'wb') as f:
