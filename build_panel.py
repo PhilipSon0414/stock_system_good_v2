@@ -146,7 +146,20 @@ def fetch_prices(uni: pd.DataFrame, refresh: bool = False,
     idx = {}
     for name, sym in [('kospi', 'KS11'), ('kosdaq', 'KQ11')]:
         try:
-            idx[name] = fdr.DataReader(sym, HISTORY_START)
+            d = fdr.DataReader(sym, HISTORY_START)
+            # 기본 소스는 당일 지수 반영이 늦을 때가 있음 → 네이버로 최신일 보충
+            # (없으면 당일 kospi/kosdaq_ret 피처가 NaN으로 스코어링됨)
+            try:
+                nv = fdr.DataReader(f'NAVER:{name.upper()}', HISTORY_START)
+                add = nv[nv.index > d.index[-1]]
+                if len(add):
+                    d = pd.concat([d, add[[c for c in d.columns
+                                           if c in add.columns]]])
+                    print(f'  지수 {sym}: 네이버로 {len(add)}일 보충 '
+                          f'(→ {d.index[-1].date()})')
+            except Exception as e:
+                print(f'  지수 {sym} 네이버 보충 실패: {e}')
+            idx[name] = d
         except Exception as e:
             print(f'  지수 {sym} 실패: {e}')
     with open(INDEX_FILE, 'wb') as f:
