@@ -168,6 +168,25 @@ def fetch_prices(uni: pd.DataFrame, refresh: bool = False,
     for name, sym in [('kospi', 'KS11'), ('kosdaq', 'KQ11')]:
         try:
             idx[name] = fdr.DataReader(sym, HISTORY_START)
+            # fdr 지수는 장 마감 직후 당일분이 빠져 있을 수 있다 → 네이버 차트로 보충
+            # (없으면 기준일의 kospi/kosdaq_ret 피처가 NaN이 됨)
+            try:
+                import re, urllib.request
+                url = ('https://fchart.stock.naver.com/sise.nhn?symbol='
+                       f'{name.upper()}&timeframe=day&count=10&requestType=0')
+                txt = urllib.request.urlopen(url, timeout=15).read().decode('euc-kr', 'ignore')
+                add = 0
+                for m in re.finditer(r'item data="(\d{8})\|([^"]+)"', txt):
+                    d = pd.Timestamp(m.group(1))
+                    o, h, l, c, v = [float(x) for x in m.group(2).split('|')[:5]]
+                    if d > idx[name].index[-1]:
+                        idx[name].loc[d, ['Open', 'High', 'Low', 'Close']] = [o, h, l, c]
+                        add += 1
+                if add:
+                    print(f'  지수 {sym}: 최신 {add}일 네이버로 보충 '
+                          f'(→ {idx[name].index[-1].date()})')
+            except Exception as e:
+                print(f'  지수 {sym} 보충 실패 (스킵): {e}')
         except Exception as e:
             print(f'  지수 {sym} 실패: {e}')
     with open(INDEX_FILE, 'wb') as f:
