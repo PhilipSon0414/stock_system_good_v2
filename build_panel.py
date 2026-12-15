@@ -53,7 +53,28 @@ def _clean_universe(listing: pd.DataFrame) -> pd.DataFrame:
 
 def fetch_listing() -> pd.DataFrame:
     import FinanceDataReader as fdr
-    listing = fdr.StockListing('KRX')
+    try:
+        listing = fdr.StockListing('KRX')
+    except Exception as e:
+        # fdr의 상장목록 캐시(GitHub CSV)는 장 마감 직후 당일분이 아직 없을 수 있다(404).
+        # 직전 거래일 목록으로 대체 — 사용하는 컬럼(Code/Name/Market/Stocks)은 하루 차이 무방.
+        print(f'  당일 상장목록 실패({e}) — 직전 영업일 캐시로 대체')
+        base = ('https://raw.githubusercontent.com/FinanceData/fdr_krx_data_cache/'
+                'refs/heads/master/data/listing/krx/')
+        listing = None
+        today = pd.Timestamp.now(tz='Asia/Seoul').normalize().tz_localize(None)
+        for back in range(1, 11):
+            d = (today - pd.Timedelta(days=back)).strftime('%Y-%m-%d')
+            try:
+                listing = pd.read_csv(base + d + '.csv', dtype={
+                    'Code': str, 'Dept': str, 'ChangeCode': str, 'MarketId': str})
+                listing = listing.loc[:, ~listing.columns.str.startswith('Unnamed:')]
+                print(f'  {d} 상장목록 사용')
+                break
+            except Exception:
+                continue
+        if listing is None:
+            raise
     listing.to_pickle(LISTING_FILE)
 
     # 섹터 매핑 (실패해도 무방 — 테마 전염 피처는 시장 전체 기준으로 대체)
