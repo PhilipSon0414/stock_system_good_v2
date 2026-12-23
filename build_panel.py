@@ -53,7 +53,16 @@ def _clean_universe(listing: pd.DataFrame) -> pd.DataFrame:
 
 def fetch_listing() -> pd.DataFrame:
     import FinanceDataReader as fdr
-    listing = fdr.StockListing('KRX')
+    # KRX 엔드포인트가 간헐적으로 JSON 대신 HTML을 돌려줌 → 재시도
+    for attempt in range(1, 7):
+        try:
+            listing = fdr.StockListing('KRX')
+            break
+        except Exception as e:
+            if attempt == 6:
+                raise
+            print(f'  종목 리스트 실패 ({attempt}/6): {e!r} — 10초 후 재시도')
+            time.sleep(10)
     listing.to_pickle(LISTING_FILE)
 
     # 섹터 매핑 (실패해도 무방 — 테마 전염 피처는 시장 전체 기준으로 대체)
