@@ -88,6 +88,25 @@ def _fetch_listing_naver() -> pd.DataFrame:
     return df
 
 
+def _fetch_index_naver(symbol: str) -> pd.DataFrame:
+    """네이버 차트에서 지수 일봉(KOSPI/KOSDAQ) — fdr 지수 조회(KRX) 실패 시 대체."""
+    import re
+    import requests
+    r = requests.get('https://fchart.stock.naver.com/sise.nhn',
+                     params={'symbol': symbol, 'timeframe': 'day',
+                             'count': 1000, 'requestType': 0},
+                     headers={'User-Agent': 'Mozilla/5.0'}, timeout=20)
+    r.raise_for_status()
+    rows = [m.split('|') for m in re.findall(r'<item data="([^"]+)"', r.text)]
+    if len(rows) < 100:
+        raise RuntimeError(f'지수 {symbol} 데이터 부족: {len(rows)}행')
+    df = pd.DataFrame(rows, columns=['Date', 'Open', 'High', 'Low',
+                                     'Close', 'Volume'])
+    df['Date'] = pd.to_datetime(df['Date'], format='%Y%m%d')
+    df = df.set_index('Date').astype(float)
+    return df[df.index >= HISTORY_START]
+
+
 def fetch_listing() -> pd.DataFrame:
     import FinanceDataReader as fdr
     try:
@@ -190,7 +209,11 @@ def fetch_prices(uni: pd.DataFrame, refresh: bool = False,
         try:
             idx[name] = fdr.DataReader(sym, HISTORY_START)
         except Exception as e:
-            print(f'  지수 {sym} 실패: {e}')
+            print(f'  지수 {sym} 실패 → 네이버 대체: {str(e)[:60]}')
+            try:
+                idx[name] = _fetch_index_naver(name.upper())
+            except Exception as e2:
+                print(f'  지수 {sym} 네이버 대체도 실패: {e2}')
     with open(INDEX_FILE, 'wb') as f:
         pickle.dump(idx, f)
 
