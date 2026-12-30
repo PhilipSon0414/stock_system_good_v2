@@ -51,9 +51,51 @@ def _clean_universe(listing: pd.DataFrame) -> pd.DataFrame:
     return df.reset_index(drop=True)
 
 
+def _fetch_listing_naver() -> pd.DataFrame:
+    """네이버 증권 시가총액 목록 → KRX 리스팅과 같은 핵심 컬럼
+    (Code/Name/Market/Close/Marcap/Stocks). ETF·ETN 등은 제외."""
+    import requests
+    rows = []
+    for mkt in ('KOSPI', 'KOSDAQ'):
+        page = 1
+        while True:
+            r = requests.get(
+                f'https://m.stock.naver.com/api/stocks/marketValue/{mkt}',
+                params={'page': page, 'pageSize': 100},
+                headers={'User-Agent': 'Mozilla/5.0'}, timeout=20)
+            r.raise_for_status()
+            j = r.json()
+            stocks = j.get('stocks') or []
+            for s in stocks:
+                if s.get('stockEndType') != 'stock':
+                    continue
+                try:
+                    close = float(s['closePriceRaw'])
+                    mcap = float(s['marketValueRaw'])
+                except (KeyError, TypeError, ValueError):
+                    continue
+                if close <= 0:
+                    continue
+                rows.append({'Code': s['itemCode'], 'Name': s['stockName'],
+                             'Market': mkt, 'Close': close, 'Marcap': mcap,
+                             'Stocks': round(mcap / close)})
+            if not stocks or page * 100 >= int(j.get('totalCount', 0)):
+                break
+            page += 1
+    df = pd.DataFrame(rows).drop_duplicates('Code').reset_index(drop=True)
+    if len(df) < 1500:
+        raise RuntimeError(f'네이버 리스팅 비정상: {len(df)}종목')
+    return df
+
+
 def fetch_listing() -> pd.DataFrame:
     import FinanceDataReader as fdr
-    listing = fdr.StockListing('KRX')
+    try:
+        listing = fdr.StockListing('KRX')
+    except Exception as e:
+        # KRX가 IP를 일시 차단하는 경우(클라우드 공유 IP) — 네이버 시총 목록으로 대체
+        print(f'  ⚠ KRX 리스팅 실패 → 네이버 대체: {str(e)[:80]}')
+        listing = _fetch_listing_naver()
     listing.to_pickle(LISTING_FILE)
 
     # 섹터 매핑 (실패해도 무방 — 테마 전염 피처는 시장 전체 기준으로 대체)
